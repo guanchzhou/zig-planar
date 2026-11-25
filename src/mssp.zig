@@ -83,17 +83,23 @@ pub const Walk = struct {
 };
 
 /// Distances from the root of the tree given by `parent` (half-edges of `g`, `none` at the
-/// root), using the dart lengths `lengths`. Returns `error.NotATree` if following parents
-/// loops or a half-edge does not lead into its vertex.
-pub fn distances(gpa: std.mem.Allocator, g: Graph, lengths: []const u32, parent: []const u32, out: []u64) !void {
-    const state = try gpa.alloc(u8, g.n);
-    defer gpa.free(state);
+/// root), using the dart lengths `lengths` and caller-supplied scratch slices of length `g.n`.
+/// Returns `error.NotATree` if following parents loops or a half-edge does not lead into its
+/// vertex.
+pub fn distancesWithScratch(
+    g: Graph,
+    lengths: []const u32,
+    parent: []const u32,
+    out: []u64,
+    state: []u8,
+    stack: []u32,
+) error{ WrongLengthCount, LengthMismatch, NotATree }!void {
+    if (lengths.len != g.adj.len) return error.WrongLengthCount;
+    if (parent.len != g.n or out.len != g.n or state.len != g.n or stack.len != g.n) return error.LengthMismatch;
     @memset(state, 0);
-    var stack: std.ArrayList(u32) = .empty;
-    defer stack.deinit(gpa);
     for (0..g.n) |s| {
         var v: u32 = @intCast(s);
-        stack.clearRetainingCapacity();
+        var top: usize = 0;
         while (state[v] == 0) {
             state[v] = 1;
             const h = parent[v];
@@ -103,15 +109,31 @@ pub fn distances(gpa: std.mem.Allocator, g: Graph, lengths: []const u32, parent:
                 break;
             }
             if (h >= g.adj.len or g.adj[h] != v) return error.NotATree;
-            try stack.append(gpa, v);
+            stack[top] = v;
+            top += 1;
             v = g.from[h];
         }
         if (state[v] == 1) return error.NotATree;
-        while (stack.pop()) |w| {
+        while (top > 0) {
+            top -= 1;
+            const w = stack[top];
             out[w] = out[g.from[parent[w]]] + lengths[parent[w]];
             state[w] = 2;
         }
     }
+}
+
+/// Distances from the root of the tree given by `parent` (half-edges of `g`, `none` at the
+/// root), using the dart lengths `lengths`. Returns `error.NotATree` if following parents
+/// loops or a half-edge does not lead into its vertex.
+pub fn distances(gpa: std.mem.Allocator, g: Graph, lengths: []const u32, parent: []const u32, out: []u64) !void {
+    if (lengths.len != g.adj.len) return error.WrongLengthCount;
+    if (parent.len != g.n or out.len != g.n) return error.LengthMismatch;
+    const state = try gpa.alloc(u8, g.n);
+    defer gpa.free(state);
+    const stack = try gpa.alloc(u32, g.n);
+    defer gpa.free(stack);
+    try distancesWithScratch(g, lengths, parent, out, state, stack);
 }
 
 /// The graph with the extra vertex x inside the boundary face. Darts of g keep their order
@@ -152,9 +174,12 @@ const Spoked = struct {
 
     fn init(arena: std.mem.Allocator, g: Graph, e: Embedding, walk: []const u32) !Spoked {
         const n = g.n;
-        const k: u32 = @intCast(walk.len);
+        if (n >= none) return error.TooManyNodes;
         const darts = g.adj.len;
-        const total = darts + 2 * @as(usize, k);
+        const extra = std.math.mul(usize, 2, walk.len) catch return error.TooManyEdges;
+        const total = std.math.add(usize, darts, extra) catch return error.TooManyEdges;
+        if (total >= none) return error.TooManyEdges;
+        const k: u32 = @intCast(walk.len);
         const spoke_after = try arena.alloc(u32, darts);
         @memset(spoke_after, none);
         for (0..k) |j| spoke_after[e.rev[walk[(j + k - 1) % k]]] = @intCast(j);
@@ -240,6 +265,18 @@ const Spoked = struct {
     }
 };
 
+fn validateEmbedding(g: Graph, e: Embedding) error{WrongEmbedding}!void {
+    if (e.start.len == 0 or e.start.len - 1 != g.n) return error.WrongEmbedding;
+    if (e.rotation.len != g.adj.len or e.rev.len != g.adj.len) return error.WrongEmbedding;
+    if (e.start[0] != 0 or e.start[g.n] != e.rotation.len) return error.WrongEmbedding;
+    for (0..g.n) |v| {
+        if (e.start[v] > e.start[v + 1] or e.start[v + 1] > e.rotation.len) return error.WrongEmbedding;
+    }
+    for (e.rotation, e.rev, 0..) |w, r, i| {
+        if (w >= g.n or r >= e.rotation.len or e.rev[r] != i) return error.WrongEmbedding;
+    }
+}
+
 /// Shortest-path trees rooted at every vertex of one face of the planar embedding `e` of `g`.
 /// `lengths[h]` is the length of half-edge h (from `g.from[h]` to `g.adj[h]`); give both
 /// half-edges of an edge the same length for an undirected graph. The face is the one traced
@@ -247,7 +284,7 @@ const Spoked = struct {
 /// connected.
 pub fn trees(gpa: std.mem.Allocator, g: Graph, e: Embedding, lengths: []const u32, boundary: [2]u32) !Trees {
     if (lengths.len != g.adj.len) return error.WrongLengthCount;
-    if (e.vertexCount() != g.n or e.rotation.len != g.adj.len) return error.WrongEmbedding;
+    try validateEmbedding(g, e);
     if (boundary[0] >= g.n or boundary[1] >= g.n) return error.NotAnEdge;
     if (try e.genus(gpa) != 0) return error.NotPlanar;
     var total: u64 = 0;
@@ -322,7 +359,9 @@ pub fn trees(gpa: std.mem.Allocator, g: Graph, e: Embedding, lengths: []const u3
 
     // The slack of dart u -> v is dist(u) + length - dist(v): zero on tree darts, never
     // negative. Darts into x never help, and every spoke but spoke 0 starts infinitely long.
-    var f = try linkcut.Forest.init(gpa, @as(usize, nf) + s.edge_count);
+    const forest_size = std.math.add(usize, nf, s.edge_count) catch return error.TooManyEdges;
+    if (forest_size >= none) return error.TooManyEdges;
+    var f = try linkcut.Forest.init(gpa, forest_size);
     defer f.deinit(gpa);
     {
         const slack = struct {
@@ -583,4 +622,28 @@ test "errors: not an edge, disconnected, not planar" {
     defer torus.deinit(gpa);
     const twelve: [12]u32 = @splat(1);
     try std.testing.expectError(error.NotPlanar, trees(gpa, k4, torus, &twelve, .{ 0, 1 }));
+}
+
+test "distances validates slice lengths and trees rejects empty or invalid embeddings" {
+    const gpa = std.testing.allocator;
+    const g = try Graph.init(gpa, 2, &.{.{ 0, 1 }});
+    defer g.deinit(gpa);
+    const parent = [_]u32{ none, g.halfEdge(0, 1).? };
+    const lengths = [_]u32{ 3, 3 };
+    var out: [2]u64 = undefined;
+    try distances(gpa, g, &lengths, &parent, &out);
+    try std.testing.expectEqualSlices(u64, &.{ 0, 3 }, &out);
+
+    try std.testing.expectError(error.WrongLengthCount, distances(gpa, g, lengths[0..1], &parent, &out));
+    try std.testing.expectError(error.LengthMismatch, distances(gpa, g, &lengths, parent[0..1], &out));
+    try std.testing.expectError(error.LengthMismatch, distances(gpa, g, &lengths, &parent, out[0..1]));
+
+    const empty_emb: Embedding = .{ .start = &.{}, .rotation = &.{}, .rev = &.{} };
+    try std.testing.expectError(error.WrongEmbedding, trees(gpa, g, empty_emb, &lengths, .{ 0, 1 }));
+
+    var bad_start = [_]u32{ 0, 1, 2 };
+    var bad_rot = [_]u32{ 1, 0 };
+    var bad_rev = [_]u32{ 0, 1 }; // self-reversing, not an involution swapping darts
+    const bad_emb: Embedding = .{ .start = &bad_start, .rotation = &bad_rot, .rev = bad_rev[0..1] };
+    try std.testing.expectError(error.WrongEmbedding, trees(gpa, g, bad_emb, &lengths, .{ 0, 1 }));
 }

@@ -30,26 +30,45 @@ pub const Kind = enum {
 /// O(n + m) whatever `gpa` is: each trial graph lives in an arena that is reset between trials.
 pub fn find(gpa: std.mem.Allocator, g: Graph) !?[]Edge {
     if (try planarity.isPlanar(gpa, g)) return null;
-    const all = try g.edgeList(gpa);
-    defer gpa.free(all);
-    var keep: std.ArrayList(Edge) = .empty;
-    errdefer keep.deinit(gpa);
-    try keep.appendSlice(gpa, all);
+    const keep = try g.edgeList(gpa);
+    defer gpa.free(keep);
+    var len: usize = keep.len;
+    if (g.n > 2) {
+        const planar_max: usize = @intCast(3 * @as(u64, g.n) - 6);
+        if (len > planar_max + 1) len = planar_max + 1;
+    }
+    const scratch = try gpa.alloc(Edge, len);
+    defer gpa.free(scratch);
     var trial: std.heap.ArenaAllocator = .init(gpa);
     defer trial.deinit();
-    const planar_max = 3 * @as(usize, g.n) -| 6;
-    var i: usize = 0;
-    while (i < keep.items.len) {
-        const removed = keep.orderedRemove(i);
-        if (keep.items.len > planar_max) continue;
-        _ = trial.reset(.retain_capacity);
-        const rest = try Graph.init(trial.allocator(), g.n, keep.items);
-        if (try planarity.isPlanar(trial.allocator(), rest)) {
-            try keep.insert(gpa, i, removed);
-            i += 1;
+
+    var chunk: usize = len / 2;
+    if (chunk == 0) chunk = 1;
+    while (true) {
+        var pos: usize = 0;
+        while (pos < len and len > 9) {
+            const drop = @min(chunk, len - pos);
+            const end = pos + drop;
+            const new_len = len - drop;
+            if (new_len < 9) {
+                pos = end;
+                continue;
+            }
+            @memcpy(scratch[0..pos], keep[0..pos]);
+            @memcpy(scratch[pos..new_len], keep[end..len]);
+            _ = trial.reset(.retain_capacity);
+            const rest = try Graph.init(trial.allocator(), g.n, scratch[0..new_len]);
+            if (!try planarity.isPlanar(trial.allocator(), rest)) {
+                @memmove(keep[pos..new_len], keep[end..len]);
+                len = new_len;
+            } else {
+                pos = end;
+            }
         }
+        if (chunk == 1 or len <= 9) break;
+        chunk /= 2;
     }
-    return try keep.toOwnedSlice(gpa);
+    return try gpa.dupe(Edge, keep[0..len]);
 }
 
 /// K5 or K3,3 when `edges` form a subdivision of it, otherwise null.
@@ -210,4 +229,21 @@ test "find frees everything on allocation failure" {
         if (!failing.has_induced_failure) break;
     }
     try std.testing.expect(i > 0);
+}
+
+test "find returns a sorted valid certificate on dense non-planar graphs" {
+    const gpa = std.testing.allocator;
+    var edges: std.ArrayList(Edge) = .empty;
+    defer edges.deinit(gpa);
+    for (0..12) |u| for (u + 1..12) |v| try edges.append(gpa, .{ @intCast(u), @intCast(v) });
+    const g = try Graph.init(gpa, 12, edges.items);
+    defer g.deinit(gpa);
+    const cert = (try find(gpa, g)).?;
+    defer gpa.free(cert);
+    try std.testing.expect(try classify(gpa, g.n, cert) != null);
+    for (1..cert.len) |idx| {
+        const a = cert[idx - 1];
+        const b = cert[idx];
+        try std.testing.expect(a[0] < b[0] or (a[0] == b[0] and a[1] < b[1]));
+    }
 }

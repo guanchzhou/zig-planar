@@ -13,16 +13,18 @@ const Embedding = @import("embedding.zig").Embedding;
 
 /// A planar embedding of `g`, or null when `g` is not planar.
 pub fn embed(gpa: std.mem.Allocator, g: Graph) !?Embedding {
-    if (g.n > 2 and g.edgeCount() > 3 * @as(usize, g.n) - 6) return null;
-    var s = try State.init(gpa, g);
+    if (g.n > 2 and g.edgeCount() > 3 * @as(u64, g.n) - 6) return null;
+    var s = try State.init(gpa, g, false);
     defer s.deinit();
-    return s.run();
+    if (!try s.testPlanar()) return null;
+    return try s.buildEmbedding();
 }
 
 pub fn isPlanar(gpa: std.mem.Allocator, g: Graph) !bool {
-    const e = try embed(gpa, g) orelse return false;
-    e.deinit(gpa);
-    return true;
+    if (g.n > 2 and g.edgeCount() > 3 * @as(u64, g.n) - 6) return false;
+    var s = try State.init(gpa, g, true);
+    defer s.deinit();
+    return s.testPlanar();
 }
 
 const Interval = struct {
@@ -73,27 +75,35 @@ const State = struct {
     chain: std.ArrayList(u32) = .empty,
     roots: std.ArrayList(u32) = .empty,
 
-    fn init(gpa: std.mem.Allocator, g: Graph) !State {
+    fn init(gpa: std.mem.Allocator, g: Graph, testing_only: bool) !State {
         const n: usize = g.n;
         const m2 = g.adj.len;
         var s: State = .{ .gpa = gpa, .g = g };
         errdefer s.deinit();
-        inline for (.{ "height", "parent_edge", "it", "left_ref", "right_ref", "first" }) |name| {
+        inline for (.{ "height", "parent_edge", "it" }) |name| {
             @field(s, name) = try gpa.alloc(u32, n);
         }
         s.returning = try gpa.alloc(bool, n);
         s.ord_start = try gpa.alloc(u32, n + 1);
         s.oriented = try gpa.alloc(bool, m2);
-        inline for (.{ "lowpt", "lowpt2", "ref", "lowpt_edge", "stack_bottom", "ord", "cw", "ccw" }) |name| {
+        inline for (.{ "lowpt", "lowpt2", "ref", "lowpt_edge", "stack_bottom", "ord" }) |name| {
             @field(s, name) = try gpa.alloc(u32, m2);
         }
         s.nesting = try gpa.alloc(i64, m2);
         s.side = try gpa.alloc(i8, m2);
+        if (!testing_only) {
+            inline for (.{ "left_ref", "right_ref", "first" }) |name| {
+                @field(s, name) = try gpa.alloc(u32, n);
+            }
+            inline for (.{ "cw", "ccw" }) |name| {
+                @field(s, name) = try gpa.alloc(u32, m2);
+            }
+            @memset(s.first, none);
+        }
         @memset(s.height, none);
         @memset(s.parent_edge, none);
         @memset(s.it, 0);
         @memset(s.returning, false);
-        @memset(s.first, none);
         @memset(s.oriented, false);
         @memset(s.ref, none);
         @memset(s.side, 1);
@@ -116,7 +126,7 @@ const State = struct {
         s.roots.deinit(gpa);
     }
 
-    fn run(s: *State) !?Embedding {
+    fn testPlanar(s: *State) !bool {
         const g = s.g;
         for (0..g.n) |v| {
             if (s.height[v] != none) continue;
@@ -128,8 +138,12 @@ const State = struct {
         s.sortOrder();
         @memset(s.it, 0);
         @memset(s.returning, false);
-        for (s.roots.items) |r| if (!try s.testing(r)) return null;
+        for (s.roots.items) |r| if (!try s.testing(r)) return false;
+        return true;
+    }
 
+    fn buildEmbedding(s: *State) !Embedding {
+        const g = s.g;
         for (0..g.adj.len) |h| {
             if (s.oriented[h]) s.nesting[h] *= try s.sign(@intCast(h));
         }
@@ -491,4 +505,15 @@ test "too many edges are rejected before any allocation" {
     defer g.deinit(gpa);
     var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = 0 });
     try std.testing.expectEqual(null, try embed(failing.allocator(), g));
+    try std.testing.expectEqual(false, try isPlanar(failing.allocator(), g));
+}
+
+test "isPlanar agrees with embed without building embedding" {
+    const gpa = std.testing.allocator;
+    const k4 = try complete(gpa, 4);
+    defer k4.deinit(gpa);
+    try std.testing.expect(try isPlanar(gpa, k4));
+    const k5 = try complete(gpa, 5);
+    defer k5.deinit(gpa);
+    try std.testing.expect(!try isPlanar(gpa, k5));
 }

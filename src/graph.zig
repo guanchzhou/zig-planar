@@ -18,8 +18,10 @@ pub const Graph = struct {
     from: []u32,
     twin: []u32,
 
-    /// `error.TooManyEdges` when `edges.len > maxInt(u32) / 2`, as half-edges are numbered in `u32`.
+    /// `error.TooManyNodes` when `n >= none`, or `error.TooManyEdges` when
+    /// `edges.len > maxInt(u32) / 2`, as vertices and half-edges are numbered in `u32`.
     pub fn init(gpa: std.mem.Allocator, n: u32, edges: []const Edge) !Graph {
+        if (n >= none) return error.TooManyNodes;
         if (edges.len > std.math.maxInt(u32) / 2) return error.TooManyEdges;
         var keys: std.ArrayList(u64) = .empty;
         defer keys.deinit(gpa);
@@ -55,9 +57,15 @@ pub const Graph = struct {
             start[f.* + 1] += 1;
         }
         for (1..start.len) |i| start[i] += start[i - 1];
-        const g: Graph = .{ .n = n, .start = start, .adj = adj, .from = from, .twin = twin };
-        for (0..len) |h| twin[h] = g.halfEdge(adj[h], from[h]).?;
-        return g;
+        const pos = try gpa.dupe(u32, start[0..n]);
+        defer gpa.free(pos);
+        for (0..len) |h| {
+            const v = adj[h];
+            const t = pos[v];
+            pos[v] = t + 1;
+            twin[h] = t;
+        }
+        return .{ .n = n, .start = start, .adj = adj, .from = from, .twin = twin };
     }
 
     pub fn deinit(g: Graph, gpa: std.mem.Allocator) void {
@@ -124,4 +132,8 @@ test "an edge outside the graph is rejected" {
 test "more edges than u32 half-edge numbers can hold are rejected" {
     const fake: [*]const Edge = @ptrFromInt(@alignOf(Edge));
     try std.testing.expectError(error.TooManyEdges, Graph.init(std.testing.allocator, 2, fake[0 .. std.math.maxInt(u32) / 2 + 1]));
+}
+
+test "n >= none is rejected" {
+    try std.testing.expectError(error.TooManyNodes, Graph.init(std.testing.allocator, none, &.{}));
 }

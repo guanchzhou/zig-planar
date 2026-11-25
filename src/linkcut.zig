@@ -63,8 +63,10 @@ pub const Forest = struct {
         const a = &f.nodes[x];
         for (0..2) |d| {
             if (a.val[d] != inf) a.val[d] += by[d];
-            if (a.min[d] != inf) a.min[d] += by[d];
-            a.add[d] += by[d];
+            if (a.min[d] != inf) {
+                a.min[d] += by[d];
+                if (a.child[0] != none or a.child[1] != none) a.add[d] += by[d];
+            }
         }
     }
 
@@ -309,4 +311,34 @@ test "random links, cuts, path minima and shifts agree with a naive forest" {
             else => {},
         }
     }
+}
+
+test "shift does not overflow lazy add on inf-only or leaf splay nodes" {
+    const gpa = std.testing.allocator;
+    var f = try Forest.init(gpa, 3);
+    defer f.deinit(gpa);
+    const half = std.math.maxInt(i64) / 2;
+
+    // Node 0 is a leaf with inf values; repeated large shifts must not accumulate add.
+    for (0..8) |_| f.shift(0, .{ half, half });
+    try std.testing.expectEqual([2]i64{ 0, 0 }, f.nodes[0].add);
+
+    // Node 1 is a leaf with finite value in direction 0 only; leaf add stays 0.
+    f.nodes[1].val = .{ 10, inf };
+    f.refresh(1);
+    f.shift(1, .{ 5, half });
+    f.shift(1, .{ 5, half });
+    f.shift(1, .{ 5, half });
+    try std.testing.expectEqual([2]i64{ 25, inf }, f.nodes[1].val);
+    try std.testing.expectEqual([2]i64{ 0, 0 }, f.nodes[1].add);
+
+    // Non-leaf node with inf in direction 1 only accumulates add in direction 0.
+    f.link(1, 2);
+    const r = f.path(1, 2);
+    f.shift(r, .{ 1, half });
+    f.shift(r, .{ 1, half });
+    f.shift(r, .{ 1, half });
+    try std.testing.expectEqual(@as(i64, 0), f.nodes[r].add[1]);
+    f.splay(1);
+    try std.testing.expectEqual(@as(i64, 28), f.nodes[1].val[0]);
 }

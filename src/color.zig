@@ -181,6 +181,10 @@ const Kempe = struct {
     /// Collects the a/b chain through `from` into `out`. Stops early when the chain reaches
     /// `to` or grows past `limit` vertices; only a chain that `misses` is complete.
     fn chain(k: *Kempe, gpa: std.mem.Allocator, from: u32, a: u8, b: u8, to: u32, limit: usize, out: *std.ArrayList(u32)) !Chain {
+        if (k.epoch == std.math.maxInt(u32)) {
+            @memset(k.stamp, 0);
+            k.epoch = 0;
+        }
         k.epoch += 1;
         out.clearRetainingCapacity();
         try out.append(gpa, from);
@@ -278,10 +282,12 @@ pub fn four(gpa: std.mem.Allocator, g: Graph, options: FourOptions) ![]u8 {
         s.* = stats;
     };
     var prng = std.Random.DefaultPrng.init(options.seed);
-    while (stats.passes <= options.restarts) {
-        const order = try smallestLast(gpa, g, if (stats.passes == 0) null else prng.random());
+    var attempt: u64 = 0;
+    const max_attempts: u64 = @as(u64, options.restarts) + 1;
+    while (attempt < max_attempts) : (attempt += 1) {
+        const order = try smallestLast(gpa, g, if (attempt == 0) null else prng.random());
         defer order.deinit(gpa);
-        stats.passes += 1;
+        stats.passes +|= 1;
         if (try kempePass(gpa, g, order.vertices, colors, options.depth)) return colors;
     }
     stats.exact_steps = try exact(gpa, g, colors, 4, options.search_limit);
@@ -371,6 +377,7 @@ const Search = struct {
 
 /// Exact backtracking search in DSATUR order (Brélaz 1979), with a limit on assignments.
 fn exact(gpa: std.mem.Allocator, g: Graph, colors: []u8, k: u8, limit: u64) !u64 {
+    std.debug.assert(k <= 4);
     @memset(colors, uncolored);
     const seen = try gpa.alloc([4]u32, g.n);
     defer gpa.free(seen);
@@ -508,4 +515,32 @@ fn greedyAlloc(gpa: std.mem.Allocator) !void {
 
 test "greedy frees everything on allocation failure" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, greedyAlloc, .{});
+}
+
+test "Kempe epoch wraps safely at maxInt(u32)" {
+    const gpa = std.testing.allocator;
+    const g = try Graph.init(gpa, 3, &.{ .{ 0, 1 }, .{ 1, 2 } });
+    defer g.deinit(gpa);
+    var colors = [_]u8{ 0, 1, 0 };
+    var kempe = try Kempe.init(gpa, g, &colors);
+    defer kempe.deinit(gpa);
+    kempe.epoch = std.math.maxInt(u32);
+    kempe.stamp[0] = std.math.maxInt(u32);
+    var members: std.ArrayList(u32) = .empty;
+    defer members.deinit(gpa);
+    const res = try kempe.chain(gpa, 0, 0, 1, none, 10, &members);
+    try std.testing.expectEqual(Chain.misses, res);
+    try std.testing.expectEqual(@as(u32, 1), kempe.epoch);
+    try std.testing.expectEqual(@as(usize, 3), members.items.len);
+}
+
+test "four handles restarts = maxInt(u32) without overflow" {
+    const gpa = std.testing.allocator;
+    const g = try icosahedron(gpa);
+    defer g.deinit(gpa);
+    var stats: FourStats = .{};
+    const colors = try four(gpa, g, .{ .restarts = std.math.maxInt(u32), .stats = &stats });
+    defer gpa.free(colors);
+    try std.testing.expect(isProper(g, colors, 4));
+    try std.testing.expect(stats.passes >= 1);
 }

@@ -122,11 +122,19 @@ fn paths(arena: std.mem.Allocator, out: *std.Io.Writer, text: []const u8) !void 
     }
     if (!in.distances) return emit(out, .{ .boundary = t.boundary, .parent = parent, .steps = steps });
 
+    const max_distance_entries: usize = 1 << 24;
+    const total_entries = std.math.mul(usize, t.boundary.len, g.n) catch
+        fail("distances output size overflows", .{});
+    if (total_entries > max_distance_entries)
+        fail("distances output ({d} entries) exceeds limit of {d}", .{ total_entries, max_distance_entries });
+
     const rows = try arena.alloc([]const u64, t.boundary.len);
+    const state = try arena.alloc(u8, g.n);
+    const stack = try arena.alloc(u32, g.n);
     var walk = try planar.mssp.Walk.init(arena, &t);
     for (rows) |*r| {
         const d = try arena.alloc(u64, g.n);
-        try planar.mssp.distances(arena, g, w.lengths, walk.parent, d);
+        try planar.mssp.distancesWithScratch(g, w.lengths, walk.parent, d, state, stack);
         r.* = d;
         _ = walk.next();
     }

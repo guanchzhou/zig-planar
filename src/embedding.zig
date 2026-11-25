@@ -23,6 +23,7 @@ pub const Embedding = struct {
     }
 
     pub fn vertexCount(e: Embedding) u32 {
+        if (e.start.len == 0) return 0;
         return @intCast(e.start.len - 1);
     }
 
@@ -185,4 +186,9 @@ test "isolated vertices and separate components" {
     defer f.deinit(gpa);
     try std.testing.expectEqual(2, f.count());
     try std.testing.expectEqualSlices(u32, &.{ 0, 1 }, f.get(0));
+}
+
+test "vertexCount returns 0 on an empty start slice" {
+    const empty: Embedding = .{ .start = &.{}, .rotation = &.{}, .rev = &.{} };
+    try std.testing.expectEqual(@as(u32, 0), empty.vertexCount());
 }

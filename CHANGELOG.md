@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.3 - 2026-11-25
+
+- Fix signed `i64` overflow in `linkcut.Forest.shift` on `inf`-only and leaf
+  nodes.
+- Prevent `u32` wraparound in `Kempe.epoch` and `color.four`.
+- Validate slice lengths in `mssp.distances`, `n < none` in `Graph.init`,
+  `Embedding` invariants in `mssp.trees`, and the Euler edge bound in `u64`.
+- Cap the CLI `paths` distance matrix size and reuse scratch buffers.
+- Skip Phase 3 embedding construction in `planarity.isPlanar`, replace the
+  O(m^2) `orderedRemove(0)` in `kuratowski.find` with O(1) truncation and
+  chunked deletion, and build `Graph.twin` in O(n + m) time.
+
 ## 0.1.2 - 2026-10-25
 
 - Fix a panic in `color.greedy` on graphs of degeneracy 32 or more, such as
